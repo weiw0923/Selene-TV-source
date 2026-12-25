@@ -10,6 +10,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.coroutines.*
 import java.net.ServerSocket
+import java.security.SecureRandom
 
 /**
  * 遥控器 Web 服务器 (Ktor 实现)
@@ -18,6 +19,18 @@ object RemoteControlServer {
     private const val TAG = "RemoteControlServer"
     private const val START_PORT = 28256
     private const val MAX_PORT_ATTEMPTS = 100
+    private const val MAX_BODY_BYTES = 4096L
+    private const val MAX_TEXT_LEN = 256
+
+    /**
+     * 每次进程启动随机生成的遥控令牌：防止同网段任何设备 / 任意网页（CSRF）直接调用按键与文本接口。
+     * 二维码 URL 里带上 `?token=`，页面内的 JS 再把它带在每个 API 请求上。
+     */
+    private val token: String by lazy {
+        ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    }
+
+    fun getToken(): String = token
 
     private var server: ApplicationEngine? = null
     private var currentPort: Int = START_PORT
@@ -82,14 +95,32 @@ object RemoteControlServer {
         }
     }
 
+    private fun ApplicationCall.tokenOk(): Boolean {
+        val t = request.queryParameters["token"] ?: request.headers["X-Remote-Token"]
+        return t != null && t == token
+    }
+
+    private fun ApplicationCall.tooLarge(): Boolean {
+        val len = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        return len != null && len > MAX_BODY_BYTES
+    }
+
     private fun Application.configureRouting() {
         routing {
-            get("/") { call.respondRedirect("/remote_control") }
-            get("/remote_control") { call.respondText(remoteControlHtml, ContentType.Text.Html) }
+            get("/") {
+                if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@get }
+                call.respondRedirect("/remote_control?token=$token")
+            }
+            get("/remote_control") {
+                if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@get }
+                call.respondText(remoteControlHtml, ContentType.Text.Html)
+            }
             post("/api/key") {
+                if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@post }
+                if (call.tooLarge()) { call.respond(HttpStatusCode.PayloadTooLarge); return@post }
                 try {
                     val keyCode = call.receiveText().trim().toIntOrNull()
-                    if (keyCode != null) {
+                    if (keyCode != null && keyCode in 0..500) {
                         Log.d(TAG, "Received key: $keyCode")
                         keyEventCallback?.invoke(keyCode)
                         call.respondText("""{"success":true}""", ContentType.Application.Json)
@@ -101,10 +132,13 @@ object RemoteControlServer {
                 }
             }
             post("/api/text") {
+                if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@post }
+                if (call.tooLarge()) { call.respond(HttpStatusCode.PayloadTooLarge); return@post }
                 try {
                     val text = call.receiveText().trim()
-                    if (text.isNotEmpty()) {
-                        Log.d(TAG, "Received text: $text")
+                    if (text.isNotEmpty() && text.length <= MAX_TEXT_LEN) {
+                        // 只记录长度，不把输入内容（可能是密码）写进 logcat
+                        Log.d(TAG, "Received text (${text.length} chars)")
                         textInputCallback?.invoke(text)
                         call.respondText("""{"success":true}""", ContentType.Application.Json)
                     } else {
@@ -115,6 +149,7 @@ object RemoteControlServer {
                 }
             }
             get("/api/ping") {
+                if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@get }
                 call.respondText("""{"pong":true}""", ContentType.Application.Json)
             }
         }
@@ -363,11 +398,13 @@ object RemoteControlServer {
         </div>
     </div>
     <script>
+        const TOKEN = new URLSearchParams(location.search).get('token') || '';
+        const Q = '?token=' + encodeURIComponent(TOKEN);
         const indicator = document.getElementById('indicator');
         function setStatus(ok) { indicator.className = 'power-indicator' + (ok ? '' : ' error'); }
         async function sendKey(k) {
             try {
-                const r = await fetch('/api/key', { method: 'POST', body: k.toString() });
+                const r = await fetch('/api/key' + Q, { method: 'POST', body: k.toString() });
                 setStatus(r.ok);
             } catch (e) { setStatus(false); }
         }
@@ -390,7 +427,7 @@ object RemoteControlServer {
             const text = textInput.value.trim();
             if (!text) return;
             try {
-                const r = await fetch('/api/text', { method: 'POST', body: text });
+                const r = await fetch('/api/text' + Q, { method: 'POST', body: text });
                 if (r.ok) { textInput.value = ''; closeModal(); }
                 setStatus(r.ok);
             } catch (e) { setStatus(false); }
@@ -404,7 +441,7 @@ object RemoteControlServer {
         });
         setInterval(async () => {
             try {
-                const r = await fetch('/api/ping');
+                const r = await fetch('/api/ping' + Q);
                 setStatus(r.ok);
             } catch (e) { setStatus(false); }
         }, 2000);

@@ -157,6 +157,12 @@ fun UpdateDialog(
                     }
                 }
                 downloadedFile = file
+                if (!UpdateService.verifyApkSigner(context, file)) {
+                    runCatching { file.delete() }
+                    errorMsg = "APK 签名校验失败（与当前应用签名不一致），已删除"
+                    phase = Phase.ERROR
+                    return@launch
+                }
                 progress = 1f          // 完成态进度条固定满格，显示 100%
                 phase = Phase.DONE
                 // 不自动拉起安装器：进入完成态，由用户点「安装」触发（InstallHelper 内部处理未知来源授权）。
@@ -283,7 +289,15 @@ fun UpdateDialog(
                         Phase.DONE -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             DialogButton(
                                 text = "安装",
-                                onClick = { downloadedFile?.let { InstallHelper.installApk(context, it) } },
+                                onClick = {
+                                    val f = downloadedFile
+                                    if (f != null && UpdateService.verifyApkSigner(context, f)) {
+                                        InstallHelper.installApk(context, f)
+                                    } else {
+                                        errorMsg = "APK 签名校验失败，已拒绝安装"
+                                        phase = Phase.ERROR
+                                    }
+                                },
                                 isPrimary = true,
                                 modifier = Modifier.weight(1f),
                             )

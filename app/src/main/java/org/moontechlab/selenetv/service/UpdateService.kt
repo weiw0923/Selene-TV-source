@@ -1,13 +1,18 @@
 package org.moontechlab.selenetv.service
 
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Base64
 import android.util.Log
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.moontechlab.selenetv.model.GithubRelease
 import org.moontechlab.selenetv.model.UpdateInfo
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * 应用更新服务。阻塞方法，必须在 Dispatchers.IO 调用；失败抛 ApiException。
@@ -20,11 +25,59 @@ object UpdateService {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    /**
+     * 更新元数据/APK 下载专用客户端：使用系统默认证书校验（不再 trust-all）。
+     * api.github.com 与 GitHub release 资产都由公共 CA 签发，无须绕过证书校验。
+     */
+    private val apiClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     /** 下载专用客户端：APK 较大，放宽 readTimeout 防止慢速/卡顿网络中途超时。 */
     private val downloadClient by lazy {
-        MediaHttp.httpClient.newBuilder()
-            .readTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.MINUTES)
             .build()
+    }
+
+    /**
+     * 校验下载的 APK 签名证书与本应用当前签名一致。
+     * 即使下载链路/GitHub 资产被篡改，签名不一致的包也不会被放行安装。
+     */
+    fun verifyApkSigner(context: Context, apk: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+            val self = pm.getPackageInfo(context.packageName, flag)
+            val archive = pm.getPackageArchiveInfo(apk.absolutePath, flag) ?: return false
+            val a = signers(self)
+            val b = signers(archive)
+            a.isNotEmpty() && a == b
+        } catch (e: Exception) {
+            Log.w(TAG, "verifyApkSigner failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun signers(info: PackageInfo): Set<String> {
+        val out = mutableSetOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo
+            (si?.apkContentsSigners ?: si?.signingCertificateHistory)?.forEach {
+                out.add(Base64.encodeToString(it.toByteArray(), Base64.NO_WRAP))
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.forEach {
+                out.add(Base64.encodeToString(it.toByteArray(), Base64.NO_WRAP))
+            }
+        }
+        return out
     }
 
     /** 当前 versionName（与 SettingsTab.VersionColophon 一致，不依赖 BuildConfig）。 */
@@ -51,7 +104,7 @@ object UpdateService {
             .header("User-Agent", "SeleneTV")
             .build()
         try {
-            MediaHttp.httpClient.newCall(request).execute().use { resp ->
+            apiClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) throw ApiException("检查更新失败 (${resp.code})", resp.code)
                 val body = resp.body?.string() ?: throw ApiException("检查更新失败：空响应")
                 return json.decodeFromString<GithubRelease>(body)

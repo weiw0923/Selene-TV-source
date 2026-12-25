@@ -1433,7 +1433,7 @@ private fun RemoteControlQrCode(
             val ip = selectedIp.ifEmpty { getPreferredIpAddress() }
             val port = RemoteControlServer.getPort()
             if (ip != null) {
-                val url = "http://$ip:$port/remote_control"
+                val url = "http://$ip:$port/remote_control?token=${RemoteControlServer.getToken()}"
                 remoteUrl = url
                 try {
                     val qrBytes = QRCode.ofSquares()

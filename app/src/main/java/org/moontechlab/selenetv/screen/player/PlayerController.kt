@@ -10,8 +10,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -31,6 +33,13 @@ class PlayerController(
 ) : VideoPlayer {
 
     private val exo: ExoPlayer = ExoPlayer.Builder(context)
+        // 缓冲区：默认 min/max 均为 50s、重缓冲后要攒 5s 才继续。
+        // 对带宽抖动/较慢的片源把上限提到 90s、重缓冲门槛提到 8s，抗抖更稳。
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(90_000, 90_000, 2_500, 8_000)
+                .build()
+        )
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .apply {
             // 软解：用把系统软件解码器排前的 RenderersFactory；硬解保持默认。
@@ -101,11 +110,22 @@ class PlayerController(
     override fun load(url: String, startMs: Long, playWhenReady: Boolean) {
         error = null
         hasStarted = false
-        exo.setMediaItem(MediaItem.fromUri(url))
+        // 显式指定 HLS 媒体类型：media3 默认按 URL 末段后缀猜类型，
+        // M3U8 代理地址（如 https://host/e.m3u8?url=... 或旧式 https://host/?url=...）会被误判成普通文件而播不了。
+        val builder = MediaItem.Builder().setUri(url)
+        if (looksLikeHls(url)) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        exo.setMediaItem(builder.build())
         exo.prepare()
         if (startMs > 0) exo.seekTo(startMs)
         exo.playWhenReady = playWhenReady
         syncProgress()
+    }
+
+    /** URL 看起来是 HLS（含 .m3u8 / m3u 后缀，或任意位置出现 m3u8）时强制按 HLS 解析。 */
+    private fun looksLikeHls(url: String): Boolean {
+        val lower = url.lowercase()
+        val path = lower.substringBefore('?')
+        return path.endsWith(".m3u8") || path.endsWith(".m3u") || lower.contains("m3u8")
     }
 
     @MainThread

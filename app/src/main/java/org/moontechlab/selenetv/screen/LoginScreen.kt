@@ -625,7 +625,7 @@ private fun LoginQrCodeSection(
                 val ip = ips.find { it.startsWith("192.168.") } ?: ips.firstOrNull()
                 val port = RemoteControlServer.getPort()
                 if (ip != null) {
-                    val url = "http://$ip:$port/remote_control"
+                    val url = "http://$ip:$port/remote_control?token=${RemoteControlServer.getToken()}"
                     remoteUrl = url
                     val qrBytes = QRCode.ofSquares()
                         .build(url)

@@ -3,6 +3,8 @@ package org.moontechlab.selenetv.service
 import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -48,6 +50,8 @@ object SearchService {
     private const val SEARCH_TIMEOUT_MS = 15000L
     private const val SINGLE_SOURCE_TIMEOUT_MS = 13000L
     private const val SSE_CONNECT_TIMEOUT_MS = 15000
+    // 同时最多搜多少个源（78 个源一次性全并发会打满家宽 NAT / 被源站限流）
+    private const val MAX_CONCURRENT_SOURCES = 8
 
     // 搜索运行在服务自有的 scope 上，stopSearch 才能真正持有并取消 Job
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -142,10 +146,11 @@ object SearchService {
             // 设置超时
             val searchWithTimeout = async {
                 withTimeout(SEARCH_TIMEOUT_MS) {
-                    // 并发搜索所有资源
+                    // 并发搜索所有资源（并发上限 MAX_CONCURRENT_SOURCES）
+                    val gate = Semaphore(MAX_CONCURRENT_SOURCES)
                     resources.map { resource ->
                         async {
-                            searchSingleResource(resource, query)
+                            gate.withPermit { searchSingleResource(resource, query) }
                         }
                     }.awaitAll()
                 }
