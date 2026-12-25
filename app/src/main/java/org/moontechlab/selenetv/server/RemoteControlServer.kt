@@ -26,11 +26,11 @@ object RemoteControlServer {
      * 每次进程启动随机生成的遥控令牌：防止同网段任何设备 / 任意网页（CSRF）直接调用按键与文本接口。
      * 二维码 URL 里带上 `?token=`，页面内的 JS 再把它带在每个 API 请求上。
      */
-    private val token: String by lazy {
+    private val authToken: String by lazy {
         ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     }
 
-    fun getToken(): String = token
+    fun getToken(): String = authToken
 
     private var server: ApplicationEngine? = null
     private var currentPort: Int = START_PORT
@@ -97,7 +97,7 @@ object RemoteControlServer {
 
     private fun ApplicationCall.tokenOk(): Boolean {
         val t = request.queryParameters["token"] ?: request.headers["X-Remote-Token"]
-        return t != null && t == token
+        return t != null && t == authToken
     }
 
     private fun ApplicationCall.tooLarge(): Boolean {
@@ -109,7 +109,7 @@ object RemoteControlServer {
         routing {
             get("/") {
                 if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@get }
-                call.respondRedirect("/remote_control?token=$token")
+                call.respondRedirect("/remote_control?token=$authToken")
             }
             get("/remote_control") {
                 if (!call.tokenOk()) { call.respond(HttpStatusCode.Unauthorized); return@get }
